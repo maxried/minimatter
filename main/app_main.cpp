@@ -1,0 +1,224 @@
+#include "app_openthread_config.h"
+#include "commissioning_status_reporter.h"
+#include "matter_generic_switch.h"
+#include "matter_power_source.h"
+#include "matter_soil_sensor.h"
+#include "matter_system_diagnostics.h"
+#include "internal_temperature_sensor_provider.h"
+#include "nanoh2_button_switch_input.h"
+#include "random_soil_moisture_sensor.h"
+#include "rgb_led_manager.h"
+
+#include <app/server/CommissioningWindowManager.h>
+#include <app/server/Server.h>
+#include <app_reset.h>
+#include <esp_chip_info.h>
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_matter.h>
+#include <esp_system.h>
+#include <nvs_flash.h>
+#include <sdkconfig.h>
+#include <stdlib.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#if CHIP_DEVICE_CONFIG_ENABLE_THREAD
+#include <platform/ESP32/OpenthreadLauncher.h>
+#endif
+
+using namespace esp_matter;
+
+static const char *TAG = "app";
+
+#define ABORT_APP_ON_FAILURE(x, ...) do {          \
+        if (!(unlikely(x))) {                      \
+            __VA_ARGS__;                           \
+            vTaskDelay(5000 / portTICK_PERIOD_MS); \
+            abort();                               \
+        }                                          \
+    } while (0)
+
+static RgbLedManager s_rgb;
+static RandomSoilMoistureSensor s_soil_provider;
+static InternalTemperatureSensorProvider s_temperature_provider;
+static MatterSoilSensor s_soil_endpoint;
+static MatterGenericSwitch s_switch_endpoint;
+static MatterPowerSource s_power_source_endpoint;
+static MatterSystemDiagnostics s_diagnostics_endpoint;
+static NanoH2ButtonSwitchInput s_button;
+static CommissioningStatusReporter s_commissioning;
+
+class AppSwitchListener final : public SwitchInputProvider::Listener {
+public:
+    void on_press() override { s_switch_endpoint.initial_press(); }
+    void on_release(unsigned held_ms) override
+    {
+        ESP_LOGI(TAG, "Button release accepted as Generic Switch ShortRelease after %u ms", held_ms);
+        s_switch_endpoint.short_release();
+        s_rgb.set_off();
+    }
+    void on_factory_reset_warning() override { s_rgb.set_mode(RgbLedManager::Mode::FactoryResetWarning); }
+    void on_factory_reset_requested() override
+    {
+        s_rgb.set_mode(RgbLedManager::Mode::FactoryResetSolid);
+        ESP_LOGE(TAG, "Scheduling official Matter factory reset");
+        chip::Server::GetInstance().ScheduleFactoryReset();
+    }
+};
+
+static AppSwitchListener s_switch_listener;
+
+static esp_err_t app_identification_cb(identification::callback_type_t type, uint16_t endpoint_id, uint8_t effect_id,
+                                       uint8_t effect_variant, void *priv_data)
+{
+    ESP_LOGI(TAG, "Identify callback: type=%u endpoint=%u effect=%u variant=%u", type, endpoint_id, effect_id,
+             effect_variant);
+    if (type == identification::START) {
+        return s_rgb.set_mode(RgbLedManager::Mode::Identify);
+    }
+    if (type == identification::STOP) {
+        return s_rgb.set_off();
+    }
+    return ESP_OK;
+}
+
+static esp_err_t app_attribute_update_cb(attribute::callback_type_t type, uint16_t endpoint_id, uint32_t cluster_id,
+                                         uint32_t attribute_id, esp_matter_attr_val_t *val, void *priv_data)
+{
+    return ESP_OK;
+}
+
+static void open_basic_commissioning_window_if_needed()
+{
+    auto &server = chip::Server::GetInstance();
+    if (server.GetFabricTable().FabricCount() != 0) {
+        return;
+    }
+
+    chip::CommissioningWindowManager &commissioning = server.GetCommissioningWindowManager();
+    if (commissioning.IsCommissioningWindowOpen()) {
+        return;
+    }
+
+    CHIP_ERROR err = commissioning.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(300),
+                                                               chip::CommissioningWindowAdvertisement::kAllSupported);
+    if (err != CHIP_NO_ERROR) {
+        ESP_LOGE(TAG, "Failed to open basic commissioning window: %" CHIP_ERROR_FORMAT, err.Format());
+    }
+}
+
+static void app_event_cb(const ChipDeviceEvent *event, intptr_t arg)
+{
+    switch (event->Type) {
+    case chip::DeviceLayer::DeviceEventType::kCommissioningComplete:
+        ESP_LOGI(TAG, "Commissioning complete");
+        s_commissioning.log_status("commissioning complete");
+        break;
+    case chip::DeviceLayer::DeviceEventType::kCommissioningSessionStarted:
+        ESP_LOGI(TAG, "Commissioning session started");
+        s_commissioning.log_status("session started");
+        break;
+    case chip::DeviceLayer::DeviceEventType::kCommissioningSessionStopped:
+        ESP_LOGI(TAG, "Commissioning session stopped");
+        s_commissioning.log_status("session stopped");
+        break;
+    case chip::DeviceLayer::DeviceEventType::kCommissioningWindowOpened:
+        ESP_LOGI(TAG, "Commissioning window opened");
+        s_commissioning.log_status("window opened");
+        break;
+    case chip::DeviceLayer::DeviceEventType::kCommissioningWindowClosed:
+        ESP_LOGI(TAG, "Commissioning window closed");
+        s_commissioning.log_status("window closed");
+        break;
+    case chip::DeviceLayer::DeviceEventType::kFabricRemoved:
+        ESP_LOGI(TAG, "Fabric removed");
+        open_basic_commissioning_window_if_needed();
+        s_commissioning.log_status("fabric removed");
+        break;
+    case chip::DeviceLayer::DeviceEventType::kFailSafeTimerExpired:
+        ESP_LOGW(TAG, "Commissioning failed, fail-safe timer expired");
+        s_commissioning.log_status("fail-safe expired");
+        break;
+    case chip::DeviceLayer::DeviceEventType::kThreadConnectivityChange:
+        ESP_LOGI(TAG, "Thread connectivity changed");
+        break;
+    default:
+        break;
+    }
+}
+
+static void log_startup()
+{
+    ESP_LOGI(TAG, "M5NanoH2 Modular Matter Sensor");
+    ESP_LOGI(TAG, "Firmware version: 1.0.0");
+    ESP_LOGI(TAG, "ESP-IDF version: %s", esp_get_idf_version());
+    ESP_LOGI(TAG, "Reset reason: %d", static_cast<int>(esp_reset_reason()));
+    ESP_LOGI(TAG, "Free heap: %u bytes", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DEFAULT)));
+#if CONFIG_USE_MINIMAL_MDNS
+    ESP_LOGI(TAG, "Matter DNS-SD backend: minimal mDNS");
+#else
+    ESP_LOGI(TAG, "Matter DNS-SD backend: platform/OpenThread SRP");
+#endif
+}
+
+extern "C" void app_main()
+{
+    log_startup();
+
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGE(TAG, "NVS init failed because storage needs erase: %s (%d)", esp_err_to_name(err), err);
+    }
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "NVS init failed: %s (%d)", esp_err_to_name(err), err));
+
+    err = s_rgb.init();
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "RGB LED init failed: %s (%d)", esp_err_to_name(err), err));
+
+    err = s_soil_provider.init();
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Soil provider init failed"));
+
+    err = s_temperature_provider.init();
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Internal temperature provider init failed: %s (%d)",
+                                                 esp_err_to_name(err), err));
+
+    node::config_t node_config;
+    node_t *node = node::create(&node_config, app_attribute_update_cb, app_identification_cb);
+    ABORT_APP_ON_FAILURE(node != nullptr, ESP_LOGE(TAG, "Matter node creation failed"));
+
+    err = s_soil_endpoint.create_endpoint(node);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Soil endpoint creation failed"));
+
+    err = s_switch_endpoint.create_endpoint(node);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Switch endpoint creation failed"));
+
+    err = s_power_source_endpoint.create_root_clusters(node);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Power source root cluster creation failed"));
+
+    err = s_diagnostics_endpoint.create_endpoint(node);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "System diagnostics endpoint creation failed"));
+
+    ABORT_APP_ON_FAILURE(s_button.init(&s_switch_listener), ESP_LOGE(TAG, "Button input init failed"));
+
+#if CHIP_DEVICE_CONFIG_ENABLE_THREAD
+    esp_openthread_platform_config_t config = {
+        .radio_config = ESP_OPENTHREAD_DEFAULT_RADIO_CONFIG(),
+        .host_config = ESP_OPENTHREAD_DEFAULT_HOST_CONFIG(),
+        .port_config = ESP_OPENTHREAD_DEFAULT_PORT_CONFIG(),
+    };
+    set_openthread_platform_config(&config);
+#endif
+
+    err = esp_matter::start(app_event_cb);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Matter start failed: %s (%d)", esp_err_to_name(err), err));
+
+    s_commissioning.log_status("startup");
+
+    err = s_soil_endpoint.start(&s_soil_provider);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Soil sampler start failed: %s (%d)", esp_err_to_name(err), err));
+
+    err = s_diagnostics_endpoint.start(&s_temperature_provider);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Diagnostics sampler start failed: %s (%d)", esp_err_to_name(err),
+                                                 err));
+}
