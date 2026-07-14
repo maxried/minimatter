@@ -1,0 +1,11 @@
+menu "minimatter"
+
+config MINIMATTER_ENABLE_DEMO_SOIL_SENSOR
+    bool "Enable demo random soil moisture sensor"
+    default n
+    help
+        Enables the synthetic random soil-moisture demo path. Keep this disabled
+        for real ENV-III builds. A production soil sensor must use a real
+        provider and a fully wired standard SoilMeasurement endpoint.
+
+endmenu

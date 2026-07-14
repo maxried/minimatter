@@ -1,3 +1,5 @@
 dependencies:
-  espressif/button: "^4"
-  espressif/led_strip: "^2"
+  espressif/button: ^4
+  espressif/led_strip: ^2
+  esp-idf-lib/sht3x: ==1.0.8
+  esp-idf-lib/qmp6988: ==0.0.8

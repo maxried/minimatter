@@ -1,6 +1,7 @@
 #pragma once
 
 #include <driver/gpio.h>
+#include <driver/i2c_types.h>
 
 namespace nanoh2 {
 
@@ -12,6 +13,9 @@ struct BoardConfig {
     gpio_num_t blue_led_gpio;
     gpio_num_t rgb_data_gpio;
     gpio_num_t rgb_enable_gpio;
+    i2c_port_t env_i2c_port;
+    gpio_num_t env_i2c_sda_gpio;
+    gpio_num_t env_i2c_scl_gpio;
     uint32_t rgb_resolution_hz;
     uint8_t rgb_led_count;
     uint8_t rgb_max_channel;
@@ -25,6 +29,9 @@ constexpr BoardConfig kBoardConfig = {
     .blue_led_gpio = GPIO_NUM_4,
     .rgb_data_gpio = GPIO_NUM_11,
     .rgb_enable_gpio = GPIO_NUM_10,
+    .env_i2c_port = I2C_NUM_0,
+    .env_i2c_sda_gpio = GPIO_NUM_2,
+    .env_i2c_scl_gpio = GPIO_NUM_1,
     .rgb_resolution_hz = 8 * 1000 * 1000,
     .rgb_led_count = 1,
     .rgb_max_channel = 48,

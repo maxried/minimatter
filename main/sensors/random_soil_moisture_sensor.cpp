@@ -1,5 +1,6 @@
 #include "random_soil_moisture_sensor.h"
 
+#include <esp_check.h>
 #include <esp_log.h>
 #include <esp_random.h>
 
@@ -7,28 +8,22 @@ static const char *TAG = "soil_rand";
 
 esp_err_t RandomSoilMoistureSensor::init()
 {
-    ESP_LOGI(TAG, "Initialized %s provider, range %d..%d %%", name(), min_percent(), max_percent());
+#if CONFIG_MINIMATTER_ENABLE_DEMO_SOIL_SENSOR
+    ESP_LOGW(TAG, "Demo random soil moisture sensor enabled; values are synthetic and not hardware-backed");
+#else
+    ESP_LOGI(TAG, "Demo random soil moisture sensor disabled");
+#endif
     return ESP_OK;
-}
-
-int RandomSoilMoistureSensor::read_percent()
-{
-    int value = static_cast<int>(esp_random() % 101);
-    ESP_LOGI(TAG, "Generated soil moisture value: %d %%", value);
-    return value;
 }
 
 const char *RandomSoilMoistureSensor::name() const
 {
-    return "RandomSoilMoistureSensor";
+    return "Demo random soil moisture sensor";
 }
 
-int RandomSoilMoistureSensor::min_percent() const
+esp_err_t RandomSoilMoistureSensor::read_percent(uint8_t *out_percent)
 {
-    return 0;
-}
-
-int RandomSoilMoistureSensor::max_percent() const
-{
-    return 100;
+    ESP_RETURN_ON_FALSE(out_percent != nullptr, ESP_ERR_INVALID_ARG, TAG, "Soil moisture output is null");
+    *out_percent = static_cast<uint8_t>(esp_random() % 101);
+    return ESP_OK;
 }

@@ -1,12 +1,15 @@
 #include "app_openthread_config.h"
 #include "commissioning_status_reporter.h"
+#include "device_identity_provider.h"
+#include "env_iii_provider.h"
+#include "matter_env_sensors.h"
 #include "matter_generic_switch.h"
 #include "matter_power_source.h"
+#if CONFIG_MINIMATTER_ENABLE_DEMO_SOIL_SENSOR
 #include "matter_soil_sensor.h"
-#include "matter_system_diagnostics.h"
-#include "internal_temperature_sensor_provider.h"
-#include "nanoh2_button_switch_input.h"
 #include "random_soil_moisture_sensor.h"
+#endif
+#include "nanoh2_button_switch_input.h"
 #include "rgb_led_manager.h"
 
 #include <app/server/CommissioningWindowManager.h>
@@ -16,6 +19,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_matter.h>
+#include <esp_matter_providers.h>
 #include <esp_system.h>
 #include <nvs_flash.h>
 #include <sdkconfig.h>
@@ -41,12 +45,15 @@ static const char *TAG = "app";
     } while (0)
 
 static RgbLedManager s_rgb;
+static MinimatterDeviceIdentityProvider s_device_identity_provider;
+static EnvIIIProvider s_env_provider;
+static MatterEnvSensors s_env_endpoints;
+#if CONFIG_MINIMATTER_ENABLE_DEMO_SOIL_SENSOR
 static RandomSoilMoistureSensor s_soil_provider;
-static InternalTemperatureSensorProvider s_temperature_provider;
 static MatterSoilSensor s_soil_endpoint;
+#endif
 static MatterGenericSwitch s_switch_endpoint;
 static MatterPowerSource s_power_source_endpoint;
-static MatterSystemDiagnostics s_diagnostics_endpoint;
 static NanoH2ButtonSwitchInput s_button;
 static CommissioningStatusReporter s_commissioning;
 
@@ -176,28 +183,37 @@ extern "C" void app_main()
     err = s_rgb.init();
     ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "RGB LED init failed: %s (%d)", esp_err_to_name(err), err));
 
-    err = s_soil_provider.init();
-    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Soil provider init failed"));
+#if CONFIG_CUSTOM_DEVICE_INSTANCE_INFO_PROVIDER
+    esp_matter::set_custom_device_instance_info_provider(&s_device_identity_provider);
+#endif
 
-    err = s_temperature_provider.init();
-    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Internal temperature provider init failed: %s (%d)",
-                                                 esp_err_to_name(err), err));
+    err = s_env_provider.init();
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "ENV-III provider init failed: %s (%d)", esp_err_to_name(err),
+                                                 err));
+
+#if CONFIG_MINIMATTER_ENABLE_DEMO_SOIL_SENSOR
+    err = s_soil_provider.init();
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Demo soil provider init failed: %s (%d)", esp_err_to_name(err),
+                                                 err));
+#endif
 
     node::config_t node_config;
     node_t *node = node::create(&node_config, app_attribute_update_cb, app_identification_cb);
     ABORT_APP_ON_FAILURE(node != nullptr, ESP_LOGE(TAG, "Matter node creation failed"));
 
-    err = s_soil_endpoint.create_endpoint(node);
-    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Soil endpoint creation failed"));
+    err = s_env_endpoints.create_endpoints(node, &s_env_provider);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "ENV-III endpoint creation failed"));
+
+#if CONFIG_MINIMATTER_ENABLE_DEMO_SOIL_SENSOR
+    err = s_soil_endpoint.create_endpoint(node, &s_soil_provider);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Demo soil endpoint creation failed"));
+#endif
 
     err = s_switch_endpoint.create_endpoint(node);
     ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Switch endpoint creation failed"));
 
     err = s_power_source_endpoint.create_root_clusters(node);
     ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Power source root cluster creation failed"));
-
-    err = s_diagnostics_endpoint.create_endpoint(node);
-    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "System diagnostics endpoint creation failed"));
 
     ABORT_APP_ON_FAILURE(s_button.init(&s_switch_listener), ESP_LOGE(TAG, "Button input init failed"));
 
@@ -215,10 +231,13 @@ extern "C" void app_main()
 
     s_commissioning.log_status("startup");
 
-    err = s_soil_endpoint.start(&s_soil_provider);
-    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Soil sampler start failed: %s (%d)", esp_err_to_name(err), err));
-
-    err = s_diagnostics_endpoint.start(&s_temperature_provider);
-    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Diagnostics sampler start failed: %s (%d)", esp_err_to_name(err),
+    err = s_env_endpoints.start(&s_env_provider);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "ENV-III sampler start failed: %s (%d)", esp_err_to_name(err),
                                                  err));
+
+#if CONFIG_MINIMATTER_ENABLE_DEMO_SOIL_SENSOR
+    err = s_soil_endpoint.start(&s_soil_provider);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Demo soil sampler start failed: %s (%d)", esp_err_to_name(err),
+                                                 err));
+#endif
 }
