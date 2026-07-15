@@ -31,11 +31,12 @@ CONFIG_LWIP_MULTICAST_PING=y
 CONFIG_USE_MINIMAL_MDNS=n
 CONFIG_ENABLE_WIFI_STATION=n
 CONFIG_ENABLE_CHIP_SHELL=n
+CONFIG_ENABLE_SNTP_TIME_SYNC=y
 
 # CHIP CryptoPAL requires HKDF for Matter session key derivation.
 CONFIG_MBEDTLS_HKDF_C=y
 
-# Single factory app slot sized for ESP-Matter + Thread on ESP32-H2.
+# Single app slot sized for ESP-Matter + Thread on ESP32-H2.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
 CONFIG_PARTITION_TABLE_CUSTOM=y
@@ -44,7 +45,7 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
 # Keep this permanently powered Thread device out of ICD and sleep paths.
 CONFIG_ENABLE_ICD_SERVER=n
-CONFIG_OPENTHREAD_MTD=n
+CONFIG_OPENTHREAD_FTD=y
 CONFIG_PM_ENABLE=n
 
 # Native USB-Serial/JTAG console on ESP32-H2.

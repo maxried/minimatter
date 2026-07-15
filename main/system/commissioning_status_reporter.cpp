@@ -11,14 +11,19 @@ static const char *TAG = "commission";
 void CommissioningStatusReporter::log_status(const char *reason)
 {
     auto &server = chip::Server::GetInstance();
-    auto fabric_count = server.GetFabricTable().FabricCount();
     auto &commissioning = server.GetCommissioningWindowManager();
-    bool window_open = commissioning.IsCommissioningWindowOpen();
+    log_status(reason, commissioning.IsCommissioningWindowOpen());
+}
 
-    ESP_LOGI(TAG, "Commissioning status (%s): fabrics=%u, window_open=%s",
-             reason, static_cast<unsigned>(fabric_count), window_open ? "yes" : "no");
+void CommissioningStatusReporter::log_status(const char *reason, bool setup_window_open)
+{
+    auto &server = chip::Server::GetInstance();
+    auto fabric_count = server.GetFabricTable().FabricCount();
 
-    if (!window_open) {
+    ESP_LOGI(TAG, "Commissioning status (%s): fabrics=%u, setup_window_open=%s",
+             reason, static_cast<unsigned>(fabric_count), setup_window_open ? "yes" : "no");
+
+    if (!setup_window_open) {
         ESP_LOGI(TAG, "%s; no commissioning window open; no setup code is currently usable",
                  fabric_count == 0 ? "Not commissioned" : "Commissioned");
         return;

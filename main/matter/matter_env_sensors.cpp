@@ -5,10 +5,12 @@
 
 #include <app-common/zap-generated/ids/Attributes.h>
 #include <app-common/zap-generated/ids/Clusters.h>
+#include <app/reporting/reporting.h>
 #include <esp_check.h>
 #include <esp_log.h>
 #include <esp_matter_attribute.h>
 #include <esp_matter_attribute_utils.h>
+#include <esp_matter_core.h>
 #include <esp_matter_endpoint.h>
 #include <esp_matter_feature.h>
 #include <freertos/FreeRTOS.h>
@@ -62,6 +64,12 @@ static int16_t pressure_measured_value_from_pascal(int32_t pascal)
 static int16_t pressure_scaled_value_from_pascal(int32_t pascal)
 {
     return clamp_int16(lroundf(static_cast<float>(pascal) / 10.0f));
+}
+
+static void force_attribute_report(uint16_t endpoint_id, uint32_t cluster_id, uint32_t attribute_id)
+{
+    lock::ScopedChipStackLock lock(portMAX_DELAY);
+    MatterReportingAttributeChangeCallback(endpoint_id, cluster_id, attribute_id);
 }
 
 esp_err_t MatterEnvSensors::create_endpoints(node_t *node, EnvSensorProvider *provider)
@@ -195,12 +203,12 @@ void MatterEnvSensors::publish_snapshot(const EnvSensorSnapshot &snapshot)
                 last_temperature_valid_ = true;
                 last_temperature_ = snapshot.temperature_centi_celsius;
                 last_temperature_publish_ms_ = now_ms;
-                update_temperature(snapshot.temperature_centi_celsius);
+                update_temperature(snapshot.temperature_centi_celsius, heartbeat_due);
             }
         } else if (last_temperature_valid_ || heartbeat_due) {
             last_temperature_valid_ = false;
             last_temperature_publish_ms_ = now_ms;
-            update_temperature_null();
+            update_temperature_null(heartbeat_due);
         }
     }
 
@@ -212,12 +220,12 @@ void MatterEnvSensors::publish_snapshot(const EnvSensorSnapshot &snapshot)
                 last_humidity_valid_ = true;
                 last_humidity_ = snapshot.humidity_centi_percent;
                 last_humidity_publish_ms_ = now_ms;
-                update_humidity(snapshot.humidity_centi_percent);
+                update_humidity(snapshot.humidity_centi_percent, heartbeat_due);
             }
         } else if (last_humidity_valid_ || heartbeat_due) {
             last_humidity_valid_ = false;
             last_humidity_publish_ms_ = now_ms;
-            update_humidity_null();
+            update_humidity_null(heartbeat_due);
         }
     }
 
@@ -233,23 +241,27 @@ void MatterEnvSensors::publish_snapshot(const EnvSensorSnapshot &snapshot)
                 last_pressure_measured_value_ = measured_value;
                 last_pressure_scaled_value_ = scaled_value;
                 last_pressure_publish_ms_ = now_ms;
-                update_pressure(snapshot.pressure_pascal);
+                update_pressure(snapshot.pressure_pascal, heartbeat_due);
             }
         } else if (last_pressure_valid_ || heartbeat_due) {
             last_pressure_valid_ = false;
             last_pressure_publish_ms_ = now_ms;
-            update_pressure_null();
+            update_pressure_null(heartbeat_due);
         }
     }
 }
 
-void MatterEnvSensors::update_temperature(int16_t centi_celsius)
+void MatterEnvSensors::update_temperature(int16_t centi_celsius, bool force_report)
 {
-    chip::DeviceLayer::SystemLayer().ScheduleLambda([this, centi_celsius]() {
+    chip::DeviceLayer::SystemLayer().ScheduleLambda([this, centi_celsius, force_report]() {
         esp_matter_attr_val_t value = esp_matter_nullable_int16(nullable<int16_t>(centi_celsius));
         esp_err_t err = attribute::update(temperature_endpoint_id_, TemperatureMeasurement::Id,
                                           TemperatureMeasurement::Attributes::MeasuredValue::Id, &value);
         if (err == ESP_OK) {
+            if (force_report) {
+                force_attribute_report(temperature_endpoint_id_, TemperatureMeasurement::Id,
+                                       TemperatureMeasurement::Attributes::MeasuredValue::Id);
+            }
             ESP_LOGI(TAG, "TemperatureMeasurement updated to %.2f C on endpoint %u",
                      static_cast<double>(centi_celsius) / 100.0, temperature_endpoint_id_);
         } else {
@@ -258,13 +270,17 @@ void MatterEnvSensors::update_temperature(int16_t centi_celsius)
     });
 }
 
-void MatterEnvSensors::update_temperature_null()
+void MatterEnvSensors::update_temperature_null(bool force_report)
 {
-    chip::DeviceLayer::SystemLayer().ScheduleLambda([this]() {
+    chip::DeviceLayer::SystemLayer().ScheduleLambda([this, force_report]() {
         esp_matter_attr_val_t value = esp_matter_nullable_int16(nullable<int16_t>());
         esp_err_t err = attribute::update(temperature_endpoint_id_, TemperatureMeasurement::Id,
                                           TemperatureMeasurement::Attributes::MeasuredValue::Id, &value);
         if (err == ESP_OK) {
+            if (force_report) {
+                force_attribute_report(temperature_endpoint_id_, TemperatureMeasurement::Id,
+                                       TemperatureMeasurement::Attributes::MeasuredValue::Id);
+            }
             ESP_LOGW(TAG, "TemperatureMeasurement set to null on endpoint %u", temperature_endpoint_id_);
         } else {
             ESP_LOGE(TAG, "TemperatureMeasurement null update failed: %s (%d)", esp_err_to_name(err), err);
@@ -272,13 +288,17 @@ void MatterEnvSensors::update_temperature_null()
     });
 }
 
-void MatterEnvSensors::update_humidity(uint16_t centi_percent)
+void MatterEnvSensors::update_humidity(uint16_t centi_percent, bool force_report)
 {
-    chip::DeviceLayer::SystemLayer().ScheduleLambda([this, centi_percent]() {
+    chip::DeviceLayer::SystemLayer().ScheduleLambda([this, centi_percent, force_report]() {
         esp_matter_attr_val_t value = esp_matter_nullable_uint16(nullable<uint16_t>(centi_percent));
         esp_err_t err = attribute::update(humidity_endpoint_id_, RelativeHumidityMeasurement::Id,
                                           RelativeHumidityMeasurement::Attributes::MeasuredValue::Id, &value);
         if (err == ESP_OK) {
+            if (force_report) {
+                force_attribute_report(humidity_endpoint_id_, RelativeHumidityMeasurement::Id,
+                                       RelativeHumidityMeasurement::Attributes::MeasuredValue::Id);
+            }
             ESP_LOGI(TAG, "RelativeHumidityMeasurement updated to %.2f %% on endpoint %u",
                      static_cast<double>(centi_percent) / 100.0, humidity_endpoint_id_);
         } else {
@@ -287,13 +307,17 @@ void MatterEnvSensors::update_humidity(uint16_t centi_percent)
     });
 }
 
-void MatterEnvSensors::update_humidity_null()
+void MatterEnvSensors::update_humidity_null(bool force_report)
 {
-    chip::DeviceLayer::SystemLayer().ScheduleLambda([this]() {
+    chip::DeviceLayer::SystemLayer().ScheduleLambda([this, force_report]() {
         esp_matter_attr_val_t value = esp_matter_nullable_uint16(nullable<uint16_t>());
         esp_err_t err = attribute::update(humidity_endpoint_id_, RelativeHumidityMeasurement::Id,
                                           RelativeHumidityMeasurement::Attributes::MeasuredValue::Id, &value);
         if (err == ESP_OK) {
+            if (force_report) {
+                force_attribute_report(humidity_endpoint_id_, RelativeHumidityMeasurement::Id,
+                                       RelativeHumidityMeasurement::Attributes::MeasuredValue::Id);
+            }
             ESP_LOGW(TAG, "RelativeHumidityMeasurement set to null on endpoint %u", humidity_endpoint_id_);
         } else {
             ESP_LOGE(TAG, "RelativeHumidityMeasurement null update failed: %s (%d)", esp_err_to_name(err), err);
@@ -301,12 +325,12 @@ void MatterEnvSensors::update_humidity_null()
     });
 }
 
-void MatterEnvSensors::update_pressure(int32_t pascal)
+void MatterEnvSensors::update_pressure(int32_t pascal, bool force_report)
 {
     int16_t measured_value = pressure_measured_value_from_pascal(pascal);
     int16_t scaled_value = pressure_scaled_value_from_pascal(pascal);
 
-    chip::DeviceLayer::SystemLayer().ScheduleLambda([this, pascal, measured_value, scaled_value]() {
+    chip::DeviceLayer::SystemLayer().ScheduleLambda([this, pascal, measured_value, scaled_value, force_report]() {
         esp_matter_attr_val_t measured = esp_matter_nullable_int16(nullable<int16_t>(measured_value));
         esp_err_t err = attribute::update(pressure_endpoint_id_, PressureMeasurement::Id,
                                           PressureMeasurement::Attributes::MeasuredValue::Id, &measured);
@@ -319,6 +343,12 @@ void MatterEnvSensors::update_pressure(int32_t pascal)
         err = attribute::update(pressure_endpoint_id_, PressureMeasurement::Id,
                                 PressureMeasurement::Attributes::ScaledValue::Id, &scaled);
         if (err == ESP_OK) {
+            if (force_report) {
+                force_attribute_report(pressure_endpoint_id_, PressureMeasurement::Id,
+                                       PressureMeasurement::Attributes::MeasuredValue::Id);
+                force_attribute_report(pressure_endpoint_id_, PressureMeasurement::Id,
+                                       PressureMeasurement::Attributes::ScaledValue::Id);
+            }
             ESP_LOGI(TAG, "PressureMeasurement updated to %" PRId32
                           " Pa (MeasuredValue=%d, ScaledValue=%d, Scale=%d) on endpoint %u",
                      pascal, measured_value, scaled_value, static_cast<int>(kPressureScale), pressure_endpoint_id_);
@@ -328,9 +358,9 @@ void MatterEnvSensors::update_pressure(int32_t pascal)
     });
 }
 
-void MatterEnvSensors::update_pressure_null()
+void MatterEnvSensors::update_pressure_null(bool force_report)
 {
-    chip::DeviceLayer::SystemLayer().ScheduleLambda([this]() {
+    chip::DeviceLayer::SystemLayer().ScheduleLambda([this, force_report]() {
         esp_matter_attr_val_t measured = esp_matter_nullable_int16(nullable<int16_t>());
         esp_err_t err = attribute::update(pressure_endpoint_id_, PressureMeasurement::Id,
                                           PressureMeasurement::Attributes::MeasuredValue::Id, &measured);
@@ -343,6 +373,12 @@ void MatterEnvSensors::update_pressure_null()
         err = attribute::update(pressure_endpoint_id_, PressureMeasurement::Id,
                                 PressureMeasurement::Attributes::ScaledValue::Id, &scaled);
         if (err == ESP_OK) {
+            if (force_report) {
+                force_attribute_report(pressure_endpoint_id_, PressureMeasurement::Id,
+                                       PressureMeasurement::Attributes::MeasuredValue::Id);
+                force_attribute_report(pressure_endpoint_id_, PressureMeasurement::Id,
+                                       PressureMeasurement::Attributes::ScaledValue::Id);
+            }
             ESP_LOGW(TAG, "PressureMeasurement set to null on endpoint %u", pressure_endpoint_id_);
         } else {
             ESP_LOGE(TAG, "PressureMeasurement ScaledValue null update failed: %s (%d)", esp_err_to_name(err), err);

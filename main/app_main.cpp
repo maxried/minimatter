@@ -2,6 +2,7 @@
 #include "commissioning_status_reporter.h"
 #include "device_identity_provider.h"
 #include "env_iii_provider.h"
+#include "log_clock.h"
 #include "matter_env_sensors.h"
 #include "matter_generic_switch.h"
 #include "matter_power_source.h"
@@ -12,6 +13,7 @@
 #include "nanoh2_button_switch_input.h"
 #include "rgb_led_manager.h"
 
+#include <app/clusters/time-synchronization-server/DefaultTimeSyncDelegate.h>
 #include <app/server/CommissioningWindowManager.h>
 #include <app/server/Server.h>
 #include <app_reset.h>
@@ -19,6 +21,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_matter.h>
+#include <esp_matter_cluster.h>
 #include <esp_matter_providers.h>
 #include <esp_system.h>
 #include <nvs_flash.h>
@@ -45,6 +48,7 @@ static const char *TAG = "app";
     } while (0)
 
 static RgbLedManager s_rgb;
+static LogClock s_log_clock;
 static MinimatterDeviceIdentityProvider s_device_identity_provider;
 static EnvIIIProvider s_env_provider;
 static MatterEnvSensors s_env_endpoints;
@@ -56,6 +60,21 @@ static MatterGenericSwitch s_switch_endpoint;
 static MatterPowerSource s_power_source_endpoint;
 static NanoH2ButtonSwitchInput s_button;
 static CommissioningStatusReporter s_commissioning;
+
+class AppTimeSyncDelegate final : public chip::app::Clusters::TimeSynchronization::DefaultTimeSyncDelegate {
+public:
+    void UTCTimeAvailabilityChanged(uint64_t matter_epoch_us) override
+    {
+        (void)matter_epoch_us;
+        if (s_log_clock.mark_time_sync_received()) {
+            ESP_LOGI(TAG, "Matter Time Synchronization accepted UTC time for the first time; periodic UTC log heartbeat enabled");
+        } else {
+            ESP_LOGI(TAG, "Matter Time Synchronization refreshed UTC time; periodic UTC log heartbeat remains enabled");
+        }
+    }
+};
+
+static AppTimeSyncDelegate s_time_sync_delegate;
 
 class AppSwitchListener final : public SwitchInputProvider::Listener {
 public:
@@ -88,6 +107,9 @@ static esp_err_t app_identification_cb(identification::callback_type_t type, uin
     if (type == identification::STOP) {
         return s_rgb.set_off();
     }
+    if (type == identification::EFFECT) {
+        return s_rgb.trigger_identify_effect(effect_id);
+    }
     return ESP_OK;
 }
 
@@ -116,6 +138,45 @@ static void open_basic_commissioning_window_if_needed()
     }
 }
 
+static esp_err_t add_optional_root_diagnostics(node_t *node)
+{
+#if CONFIG_SUPPORT_SOFTWARE_DIAGNOSTICS_CLUSTER
+    endpoint_t *root = endpoint::get(node, 0);
+    if (!root) {
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    cluster::software_diagnostics::config_t software_config;
+    cluster_t *software = cluster::software_diagnostics::create(root, &software_config, CLUSTER_FLAG_SERVER);
+    if (!software) {
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "Software Diagnostics cluster added to root endpoint 0");
+#endif
+    return ESP_OK;
+}
+
+static esp_err_t add_time_synchronization(node_t *node)
+{
+#if CONFIG_SUPPORT_TIME_SYNCHRONIZATION_CLUSTER
+    endpoint_t *root = endpoint::get(node, 0);
+    if (!root) {
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    cluster::time_synchronization::config_t time_config;
+    time_config.delegate = &s_time_sync_delegate;
+    cluster_t *time_cluster = cluster::time_synchronization::create(root, &time_config, CLUSTER_FLAG_SERVER);
+    if (!time_cluster) {
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "Time Synchronization cluster added to root endpoint 0");
+#endif
+    return ESP_OK;
+}
+
 static void app_event_cb(const ChipDeviceEvent *event, intptr_t arg)
 {
     switch (event->Type) {
@@ -133,11 +194,11 @@ static void app_event_cb(const ChipDeviceEvent *event, intptr_t arg)
         break;
     case chip::DeviceLayer::DeviceEventType::kCommissioningWindowOpened:
         ESP_LOGI(TAG, "Commissioning window opened");
-        s_commissioning.log_status("window opened");
+        s_commissioning.log_status("window opened", true);
         break;
     case chip::DeviceLayer::DeviceEventType::kCommissioningWindowClosed:
         ESP_LOGI(TAG, "Commissioning window closed");
-        s_commissioning.log_status("window closed");
+        s_commissioning.log_status("window closed", false);
         break;
     case chip::DeviceLayer::DeviceEventType::kFabricRemoved:
         ESP_LOGI(TAG, "Fabric removed");
@@ -156,12 +217,54 @@ static void app_event_cb(const ChipDeviceEvent *event, intptr_t arg)
     }
 }
 
+static const char *reset_reason_name(esp_reset_reason_t reason)
+{
+    switch (reason) {
+    case ESP_RST_UNKNOWN:
+        return "unknown";
+    case ESP_RST_POWERON:
+        return "power-on";
+    case ESP_RST_EXT:
+        return "external reset";
+    case ESP_RST_SW:
+        return "software reset";
+    case ESP_RST_PANIC:
+        return "panic";
+    case ESP_RST_INT_WDT:
+        return "interrupt watchdog";
+    case ESP_RST_TASK_WDT:
+        return "task watchdog";
+    case ESP_RST_WDT:
+        return "other watchdog";
+    case ESP_RST_DEEPSLEEP:
+        return "deep-sleep wake";
+    case ESP_RST_BROWNOUT:
+        return "brownout";
+    case ESP_RST_SDIO:
+        return "SDIO";
+    case ESP_RST_USB:
+        return "USB";
+    case ESP_RST_JTAG:
+        return "JTAG";
+    case ESP_RST_EFUSE:
+        return "eFuse error";
+    case ESP_RST_PWR_GLITCH:
+        return "power glitch";
+    case ESP_RST_CPU_LOCKUP:
+        return "CPU lockup";
+    }
+    return "unmapped";
+}
+
 static void log_startup()
 {
+    const esp_reset_reason_t reset_reason = esp_reset_reason();
+
     ESP_LOGI(TAG, "M5NanoH2 Modular Matter Sensor");
     ESP_LOGI(TAG, "Firmware version: 1.0.0");
     ESP_LOGI(TAG, "ESP-IDF version: %s", esp_get_idf_version());
-    ESP_LOGI(TAG, "Reset reason: %d", static_cast<int>(esp_reset_reason()));
+    ESP_LOGI(TAG, "Reset reason: %s (%d); Matter GeneralDiagnostics maps brownout/power-on/software/watchdog where supported",
+             reset_reason_name(reset_reason), static_cast<int>(reset_reason));
     ESP_LOGI(TAG, "Free heap: %u bytes", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DEFAULT)));
 #if CONFIG_USE_MINIMAL_MDNS
     ESP_LOGI(TAG, "Matter DNS-SD backend: minimal mDNS");
@@ -214,6 +317,12 @@ extern "C" void app_main()
 
     err = s_power_source_endpoint.create_root_clusters(node);
     ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Power source root cluster creation failed"));
+
+    err = add_time_synchronization(node);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Time synchronization root cluster creation failed"));
+
+    err = add_optional_root_diagnostics(node);
+    ABORT_APP_ON_FAILURE(err == ESP_OK, ESP_LOGE(TAG, "Root diagnostics cluster creation failed"));
 
     ABORT_APP_ON_FAILURE(s_button.init(&s_switch_listener), ESP_LOGE(TAG, "Button input init failed"));
 

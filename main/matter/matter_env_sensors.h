@@ -20,12 +20,12 @@ private:
     static void task_entry(void *arg);
     void sample_loop();
     void publish_snapshot(const EnvSensorSnapshot &snapshot);
-    void update_temperature(int16_t centi_celsius);
-    void update_temperature_null();
-    void update_humidity(uint16_t centi_percent);
-    void update_humidity_null();
-    void update_pressure(int32_t pascal);
-    void update_pressure_null();
+    void update_temperature(int16_t centi_celsius, bool force_report);
+    void update_temperature_null(bool force_report);
+    void update_humidity(uint16_t centi_percent, bool force_report);
+    void update_humidity_null(bool force_report);
+    void update_pressure(int32_t pascal, bool force_report);
+    void update_pressure_null(bool force_report);
 
     EnvSensorProvider *provider_ = nullptr;
     TaskHandle_t task_ = nullptr;
